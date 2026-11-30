@@ -274,7 +274,7 @@ function simulate(xspan, train, init_states::Vector, start_mode::Mode, V, cb)
     return odesol, params
 end
 
-##
+#
 track = Track(
     5e3;
     speedlimit=[40, 30, 13, 30., 40],
@@ -321,7 +321,7 @@ cb = ContinuousCallback(
 
 odesol, params = simulate((ports[3].finish, ports[4].finish), train, [0.0, ports[3].speed, 0.0030824197914474136], MaxP, V, cb); odesol
 
-## root functions
+# root functions
 
 function root_start_to_hold(η₀, port1, port2, train::Train, V, startmode::Mode)
     odesol, ret_params = simulate((port1.finish, port2.finish), train, [0.0, port1.speed, η₀], startmode, V, ContinuousCallback(
@@ -461,7 +461,7 @@ function root_HoldP_SL_to_finish_with_jump(η_jump, port1, port2, train::Train, 
     end
 end
 
-##
+#
 function link(port1, port2, train::Train, V; track=false)
     @assert port1.finish ≤ port2.start "Ports must be ordered: port1.finish ≤ port2.start"
 
@@ -761,7 +761,7 @@ function link(port1, port2, train::Train, V; track=false)
         error("Not implemented for connecting from non-start port.")
     end
 end
-## Connecting ports with optimal trajectory segments
+# Connecting ports with optimal trajectory segments
 
 # How to connect the ports with optimal trajectory segments?
 # It is proven in Khmelnitsky, 2000 that two ports can be connected by at most 1 path (e.g. if port1 -> port2 -> port3 exists, then port1 -> port3 does not).
@@ -811,9 +811,9 @@ link_data = Dict{Tuple{Int64, Int64}, Tuple{Float64, Float64, Float64}}()  # (po
 explored_edges = Set{Tuple{Int64, Int64}}()
 explorable_stack = Tuple{Port, Port}[]
 
-port_stack = Port[ports[1]]
-
 current_port_idx = 1
+port_stack = Port[ports[current_port_idx]]
+
 current_port = pop!(port_stack)
 
 push!(explorable_stack, [(current_port, P) for P in get_explorable_ports(current_port_idx, ports, explored_edges, graph)]...)
@@ -837,8 +837,6 @@ if !isnan(l)
     end
 end
 
-# TODO only for debugging!
-rem_edge!(graph, current_port_idx, lastindex(ports))
 push!(explored_edges, (current_port_idx, lastindex(ports)))
 pop!(explorable_stack)
 
@@ -861,6 +859,7 @@ if !isnan(candidate_link)
 else    # no link found
     println("No link found from port $(candidate_edge[1]) to port $(candidate_edge[2]).")
 end
+push!(explored_edges, (findfirst(po -> isequal(po, candidate_edge[1]), ports), findfirst(po -> isequal(po, candidate_edge[2]), ports)))
 
 ##
 # explore also from the other ports

@@ -3,6 +3,7 @@ import NonlinearSolve as NLS
 import SimpleNonlinearSolve as SNLS
 using OptimalTrainControl
 using OrdinaryDiffEq
+using Plots
 using Roots
 
 # How to solve EETC problem on a flat track with piecewise constant speedlimits?
@@ -352,7 +353,7 @@ function root_start_to_finish(η₀, port1, port2, train::Train, V, startmode::M
         int -> ()
     ))
     if odesol.retcode == ReturnCode.Terminated
-        return odesol.t[end] - port2.start - port2.speed  # want to reach final speed at the end of track
+        return odesol.t[end] - port2.start  # want to reach final speed at the end of track
     elseif odesol.retcode == ReturnCode.Success # reached finish
         return odesol[2,end] - port2.speed  # want to reach final speed at the end of track
     else
@@ -367,7 +368,7 @@ function root_start_to_speedlimit(η₀, port1, port2, train::Train, V, startmod
         int -> ()
     ))
     if odesol.retcode == ReturnCode.Terminated # exited early
-        return odesol.t[end] - port2.start - port2.speed  # want to reach final speed at the end of track
+        return odesol.t[end] - port2.start  # want to reach final speed at the end of track
     elseif odesol.retcode == ReturnCode.Success # reached start of speedlimit
         return odesol[2,end] - port2.speed  # want to reach final speed at the end of track
     else
@@ -383,7 +384,7 @@ function root_holdP_to_holdP_SL(x0, port1, port2, train::Train, V, startmode::Mo
         int -> ()
     ))
     if odesol.retcode == ReturnCode.Terminated # exited early
-        return odesol.t[end] - port2.start - port2.speed  # want to reach speedlimit speed at the start of port2
+        return odesol.t[end] - port2.start  # want to reach speedlimit speed at the start of port2
     elseif odesol.retcode == ReturnCode.Success # reached start of speedlimit
         return odesol[2,end] - port2.speed  # want to reach speedlimit speed at the start of port2
     else
@@ -392,22 +393,22 @@ function root_holdP_to_holdP_SL(x0, port1, port2, train::Train, V, startmode::Mo
 end
 
 function root_holdP_SL_to_subsequent_holdP(η_jump, port1, port2, train::Train, V, startmode::Mode)
-    # find η_jump such that the trajectory reaches subsequent HoldP port at the cruising speed V with η=0
-    odesol, _ = simulate((port1.finish, port2.finish), train, [0.0, port1.speed, 0.0+η_jump], startmode, V, ContinuousCallback(
-        # (states, params, x) -> states[2] - port2.speed,
-        (states, params, x) -> states[3] - 0.0, # text for η=0
-        function (int) if port2.start ≤ int.t ≤ port2.finish
-            terminate!(int) end
-        end
-    ))
-            @show η_jump, odesol.t[end], odesol[2,end], odesol[3,end], odesol.retcode
-    if odesol.retcode == ReturnCode.Terminated # exited early
-        return odesol[2,end] - port2.speed   # want to reach η=0 when V is reached
-    elseif odesol.retcode == ReturnCode.Success # reached finish of subsequent HoldP
-        return odesol[2,end] - port2.speed    # want to reach cruising speed at the end of port2
-    else
-        error("root_holdP_SL_to_subsequent_holdP: ODE solver failed with retcode: $(odesol.retcode)")  
+    # find η_jump such that the trajectory reaches the subsequent HoldP port with η = 0
+    # exactly where the cruising speed V is reached.
+    # Residual: η interpolated at the point where v crosses port2.speed (continuous in η_jump;
+    # terminating the simulation at η=0 destabilizes the DAE solver, so we don't).
+    odesol, _ = try
+        simulate((port1.finish, port2.finish), train, [0.0, port1.speed, η_jump], startmode, V, never_hit())
+    catch
+        return NaN
     end
+    vs = odesol[2, :]
+    idx = findfirst(k -> vs[k] ≥ port2.speed, eachindex(vs))
+    idx === nothing && return odesol[2,end] - port2.speed   # V never reached
+    idx == 1 && return odesol[3,1]
+    v1, v2 = vs[idx-1], vs[idx]
+    w = (port2.speed - v1) / (v2 - v1)
+    return odesol[3, idx-1] + w * (odesol[3, idx] - odesol[3, idx-1])   # η at the v = V crossing
 end
 
 function root_holdP_to_finish(x₀, port1, port2, train::Train, V, startmode::Mode)
@@ -425,7 +426,7 @@ function root_holdP_to_finish(x₀, port1, port2, train::Train, V, startmode::Mo
         int -> ()
     ))
     if odesol.retcode == ReturnCode.Terminated # exited early
-        return odesol.t[end] - port2.start - port2.speed  # want to reach final speed at the end of track
+        return odesol.t[end] - port2.start  # want to reach final speed at the end of track
     elseif odesol.retcode == ReturnCode.Success # reached finish
         return odesol[2,end] - port2.speed  # want to reach final speed at the end of track
     else
@@ -439,7 +440,7 @@ function root_HoldP_SL_to_finish(x₀, port1, port2, train::Train, V, startmode:
         int -> ()
     ))
     if odesol.retcode == ReturnCode.Terminated # exited early
-        return odesol.t[end] - port2.start - port2.speed  # want to reach final speed at the end of track
+        return odesol.t[end] - port2.start  # want to reach final speed at the end of track
     elseif odesol.retcode == ReturnCode.Success # reached finish
         return odesol[2,end] - port2.speed  # want to reach final speed at the end of track
     else
@@ -453,13 +454,36 @@ function root_HoldP_SL_to_finish_with_jump(η_jump, port1, port2, train::Train, 
         int -> ()
     ))
     if odesol.retcode == ReturnCode.Terminated # exited early
-        return odesol.t[end] - port2.start - port2.speed  # want to reach final speed at the end of track
+        return odesol.t[end] - port2.start  # want to reach final speed at the end of track
     elseif odesol.retcode == ReturnCode.Success # reached finish
         return odesol[2,end] - port2.speed  # want to reach final speed at the end of track
     else
         error("root_HoldP_SL_to_finish_with_jump: ODE solver failed with retcode: $(odesol.retcode)")
     end
 end
+
+# Solve f(x) = 0 on [lo, hi] with Brent's method; requires a sign change.
+# Returns NaN when no bracket is found (treated as "no link").
+function solve_bracket(f, lo, hi; atol=1e-8)
+    flo, fhi = f(lo), f(hi)
+    (isnan(flo) || isnan(fhi)) && return NaN
+    sign(flo) == sign(fhi) && return NaN
+    return try
+        Roots.find_zero(f, (lo, hi), Roots.Brent(), atol=atol, maxevals=200)
+    catch
+        NaN   # discontinuous residual: no reliable root
+    end
+end
+
+# callback that never triggers
+never_hit() = ContinuousCallback((s,p,x)->s[2]+1e3, int->())
+
+# A successful link returns (value, exit_x, entry_x, odesol):
+# - value:   shooting parameter found (η₀, x₀ or η_jump)
+# - exit_x:  position where the trajectory leaves port1
+# - entry_x: position where the trajectory joins port2
+# - odesol:  simulated trajectory segment over [exit_x, entry_x]
+# NaN means no link exists.
 
 #
 function link(port1, port2, train::Train, V; track=false)
@@ -470,48 +494,18 @@ function link(port1, port2, train::Train, V; track=false)
             if port1.speed < port2.speed  # speedlimit speed less than cruising speed => need to accelerate to reach cruising speed
                 # the above condition is always true, otherwise there is no need to connect the two ports.
 
-                # Need to exit at port1.finish with v = port1.speed and I'm looking for jump in η such that port2 is reached with η = 0 and v = port2.speed
-
-                # simulate MaxP from port1.finish until port2.speed is reached
-                odeprob = ODEProblem{true}(rhs_flat_no_η, [0.0, port1.speed], (port1.finish, port2.finish), (current_mode=MaxP, train=train))
-
-                odesol = OrdinaryDiffEq.solve(odeprob, Rodas5P(); dtmax=10.0, callback=ContinuousCallback(
-                    (states, params, x) -> states[2] - port2.speed,
-                    function (int) if port2.start ≤ int.t ≤ port2.finish
-                        terminate!(int) end
-                    end
-                ))
-
-                return odesol
-
-                η_jump_lower_bound = 0.0+eps()
-                η_jump_upper_bound = 1e3
-
-                sign_root_lower_bound = sign(root_holdP_SL_to_subsequent_holdP(η_jump_lower_bound, port1, port2, train, V, MaxP))
-                sign_root_upper_bound = sign(root_holdP_SL_to_subsequent_holdP(η_jump_upper_bound, port1, port2, train, V, MaxP))
-
-                if sign_root_lower_bound == sign_root_upper_bound
-                    println("Rootfinding: Unable to find root for η_jump in root_holdP_SL_to_subsequent_holdP.")
-                    return NaN
-                end
-
-                @show η_jump_lower_bound, η_jump_upper_bound
-
-                while root_holdP_SL_to_subsequent_holdP(η_jump_upper_bound, port1, port2, train, V, MaxP) > 0.0
-                    η_jump_upper_bound /= 2.0
-                end
-                η_jump_upper_bound *= 2.0
-
-                @show η_jump_lower_bound, η_jump_upper_bound
-
-                fn = NLS.NonlinearFunction((η,_) -> root_holdP_SL_to_subsequent_holdP(η[1], port1, port2, train, V, MaxP))
-                root_sol = NLS.IntervalNonlinearProblem(fn, [η_jump_lower_bound, η_jump_upper_bound], [(η_jump_lower_bound+η_jump_upper_bound)/2], abstol=1e-6) |> NLS.solve
-                if abs(root_sol.resid) > 0.1
-                    # not converged
-                    return NaN
-                else
-                    return root_sol.u
-                end
+                # Find the jump (discontinuity) in η at the end of the HoldP_SL port such that
+                # the trajectory reaches the subsequent HoldP port with η = 0 and v = port2.speed.
+                η_jump = solve_bracket(η -> root_holdP_SL_to_subsequent_holdP(η, port1, port2, train, V, MaxP),
+                                       eps(), 0.1, atol=1e-10)
+                isnan(η_jump) && return NaN
+                # final trajectory: terminate where v = port2.speed inside port2 (η ≈ 0 there)
+                cb = ContinuousCallback(
+                    (s,p,x) -> s[2] - port2.speed,
+                    int -> (port2.start ≤ int.t ≤ port2.finish) && terminate!(int)
+                )
+                odesol, _ = simulate((port1.finish, port2.finish), train, [0.0, port1.speed, η_jump], MaxP, V, cb)
+                return (value=η_jump, exit_x=port1.finish, entry_x=odesol.t[end], odesol=odesol)
             else
                 error("This should not happen: port1.speed ≥ port2.speed when connecting HoldP_SL to HoldP.")
             end
@@ -526,14 +520,10 @@ function link(port1, port2, train::Train, V; track=false)
                     return NaN
                 end
 
-                fn = NLS.NonlinearFunction((x,_) -> root_holdP_SL_to_finish(x[1], port1, port2, train, V, startmode))
-                root_sol = NLS.IntervalNonlinearProblem(fn, [port1.start, port1.finish], [(port1.start+port1.finish)/2], abstol=1e-2) |> NLS.solve
-                if abs(root_sol.resid) > 0.1
-                    # not converged
-                    return NaN
-                else
-                    return root_sol.u
-                end
+                x₀ = solve_bracket(x -> root_holdP_SL_to_finish(x, port1, port2, train, V, startmode), port1.start, port1.finish, atol=1e-4)
+                isnan(x₀) && return NaN
+                odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, -eps()], startmode, V, never_hit())
+                return (value=x₀, exit_x=x₀, entry_x=port2.start, odesol=odesol)
 
             elseif port1.speed < port2.speed
                 startmode = MaxP    # find jump in η at end of HoldP_SL such that trajectory reaches the finish port with final speed vf
@@ -551,14 +541,10 @@ function link(port1, port2, train::Train, V; track=false)
                 end
                 η_jump_upper_bound *= 2.0
 
-                fn = NLS.NonlinearFunction((η,_) -> root_holdP_SL_to_finish_with_jump(η[1], port1, port2, train, V, startmode))
-                root_sol = NLS.IntervalNonlinearProblem(fn, [η_jump_lower_bound, η_jump_upper_bound], [(η_jump_lower_bound+η_jump_upper_bound)/2], abstol=1e-2) |> NLS.solve
-                if abs(root_sol.resid) > 0.1
-                    # not converged
-                    return NaN
-                else
-                    return root_sol.u
-                end
+                η_jump = solve_bracket(η -> root_holdP_SL_to_finish_with_jump(η, port1, port2, train, V, startmode), η_jump_lower_bound, η_jump_upper_bound, atol=1e-4)
+                isnan(η_jump) && return NaN
+                odesol, _ = simulate((port1.finish, port2.start), train, [0.0, port1.speed, η_jump], startmode, V, never_hit())
+                return (value=η_jump, exit_x=port1.finish, entry_x=port2.start, odesol=odesol)
             else
                 error("link HoldP_SL to finish: port1.speed == port2.speed, not implemented.")
             end
@@ -583,14 +569,10 @@ function link(port1, port2, train::Train, V; track=false)
                     return NaN
                 end
 
-                fn = NLS.NonlinearFunction((x,_) -> root_holdP_to_holdP_SL(x[1], port1, port2, train, V, Coast))
-                root_sol = NLS.IntervalNonlinearProblem(fn, [x0_lower_bound, x0_upper_bound], [(x0_lower_bound+x0_upper_bound)/2], abstol=1e-2) |> NLS.solve
-                if abs(root_sol.resid) > 0.1
-                    # not converged
-                    return NaN
-                else
-                    return root_sol.u
-                end
+                x₀ = solve_bracket(x -> root_holdP_to_holdP_SL(x, port1, port2, train, V, Coast), x0_lower_bound, x0_upper_bound, atol=1e-4)
+                isnan(x₀) && return NaN
+                odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, -eps()], Coast, V, never_hit())
+                return (value=x₀, exit_x=x₀, entry_x=port2.start, odesol=odesol)
             else
                 error("This should not happen: port1.speed ≤ port2.speed when connecting HoldP to HoldP_SL.")
             end
@@ -613,14 +595,11 @@ function link(port1, port2, train::Train, V; track=false)
                 return NaN
             end
 
-            fn = NLS.NonlinearFunction((x,_) -> root_holdP_to_finish(x[1], port1, port2, train, V, startmode))
-            root_sol = NLS.IntervalNonlinearProblem(fn, [x0_lower_bound, x0_upper_bound], [(x0_lower_bound+x0_upper_bound)/2], abstol=1e-2) |> NLS.solve
-            if abs(root_sol.resid) > 0.1
-                # not converged
-                return NaN
-            else
-                root_sol.u
-            end
+            x₀ = solve_bracket(x -> root_holdP_to_finish(x, port1, port2, train, V, startmode), x0_lower_bound, x0_upper_bound, atol=1e-4)
+            isnan(x₀) && return NaN
+            init_η = startmode == Coast ? -eps() : eps()
+            odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, init_η], startmode, V, never_hit())
+            return (value=x₀, exit_x=x₀, entry_x=port2.start, odesol=odesol)
         else
             error("Not implemented for connecting from HoldP to non-HoldP_SL port.")
         end
@@ -638,14 +617,15 @@ function link(port1, port2, train::Train, V; track=false)
                         return NaN
                     end
                 end
-                fn = NLS.NonlinearFunction((η,_) -> root_start_to_hold(η[1], port1, port2, train, V, port1.mode))
-                root_sol = NLS.IntervalNonlinearProblem(fn, [η₀_lower_bound, η₀_upper_bound], [(η₀_lower_bound+η₀_upper_bound)/2], abstol=1e-6) |> NLS.solve
-                if abs(root_sol.resid) > 0.1
-                    # not converged
-                    return NaN
-                else
-                    return root_sol.u
-                end
+                η₀ = solve_bracket(η -> root_start_to_hold(η, port1, port2, train, V, port1.mode), η₀_lower_bound, η₀_upper_bound, atol=1e-6)
+                isnan(η₀) && return NaN
+                # terminate where the trajectory joins the hold: v = port2.speed inside port2
+                cb = ContinuousCallback(
+                    (s,p,x) -> s[2] - port2.speed,
+                    int -> (port2.start ≤ int.t ≤ port2.finish) && terminate!(int)
+                )
+                odesol, _ = simulate((port1.finish, port2.finish), train, [0.0, port1.speed, η₀], port1.mode, V, cb)
+                return (value=η₀, exit_x=port1.finish, entry_x=odesol.t[end], odesol=odesol)
                 # return Roots.find_zero(η₀ -> root_start_to_hold(η₀, port1, port2, train, V, port1.mode), 0.1, Order5(), atol=1e-6)
             elseif port1.mode == Coast
                 η₀_upper_bound = 0.0-eps()
@@ -657,14 +637,15 @@ function link(port1, port2, train::Train, V; track=false)
                         return NaN
                     end
                 end
-                fn = NLS.NonlinearFunction((η,_) -> root_start_to_hold(η[1], port1, port2, train, V, port1.mode))
-                root_sol = NLS.IntervalNonlinearProblem(fn, [η₀_lower_bound, η₀_upper_bound], [(η₀_lower_bound+η₀_upper_bound)/2], abstol=1e-6) |> NLS.solve
-                if abs(root_sol.resid) > 0.1
-                    # not converged
-                    return NaN
-                else
-                    return root_sol.u
-                end
+                η₀ = solve_bracket(η -> root_start_to_hold(η, port1, port2, train, V, port1.mode), η₀_lower_bound, η₀_upper_bound, atol=1e-6)
+                isnan(η₀) && return NaN
+                # terminate where the trajectory joins the hold: v = port2.speed inside port2
+                cb = ContinuousCallback(
+                    (s,p,x) -> s[2] - port2.speed,
+                    int -> (port2.start ≤ int.t ≤ port2.finish) && terminate!(int)
+                )
+                odesol, _ = simulate((port1.finish, port2.finish), train, [0.0, port1.speed, η₀], port1.mode, V, cb)
+                return (value=η₀, exit_x=port1.finish, entry_x=odesol.t[end], odesol=odesol)
                 # return Roots.find_zero(η₀ -> root_start_to_hold(η₀, port1, port2, train, V, port1.mode), -0.1, Order5(), atol=1e-6)
             else
                 error("Not implemented for starting mode: $(port1.mode)")
@@ -681,14 +662,10 @@ function link(port1, port2, train::Train, V; track=false)
                         return NaN
                     end
                 end
-                fn = NLS.NonlinearFunction((η,_) -> root_start_to_finish(η[1], port1, port2, train, V, port1.mode))
-                root_sol = NLS.IntervalNonlinearProblem(fn, [η₀_lower_bound, η₀_upper_bound], [(η₀_lower_bound+η₀_upper_bound)/2], abstol=1e-6) |> NLS.solve
-                if abs(root_sol.resid) > 0.1
-                    # not converged
-                    return NaN
-                else
-                    return root_sol.u
-                end
+                η₀ = solve_bracket(η -> root_start_to_finish(η, port1, port2, train, V, port1.mode), η₀_lower_bound, η₀_upper_bound, atol=1e-6)
+                isnan(η₀) && return NaN
+                odesol, _ = simulate((port1.finish, port2.start), train, [0.0, port1.speed, η₀], port1.mode, V, never_hit())
+                return (value=η₀, exit_x=port1.finish, entry_x=port2.start, odesol=odesol)
             elseif port1.mode == Coast
                 η₀_upper_bound = 0.0-eps()
                 η₀_lower_bound = -0.1
@@ -699,14 +676,10 @@ function link(port1, port2, train::Train, V; track=false)
                         return NaN
                     end
                 end
-                fn = NLS.NonlinearFunction((η,_) -> root_start_to_finish(η[1], port1, port2, train, V, port1.mode))
-                root_sol = NLS.IntervalNonlinearProblem(fn, [η₀_lower_bound, η₀_upper_bound], [(η₀_lower_bound+η₀_upper_bound)/2], abstol=1e-6) |> NLS.solve
-                if abs(root_sol.resid) > 0.1
-                    # not converged
-                    return NaN
-                else
-                    return root_sol.u
-                end
+                η₀ = solve_bracket(η -> root_start_to_finish(η, port1, port2, train, V, port1.mode), η₀_lower_bound, η₀_upper_bound, atol=1e-6)
+                isnan(η₀) && return NaN
+                odesol, _ = simulate((port1.finish, port2.start), train, [0.0, port1.speed, η₀], port1.mode, V, never_hit())
+                return (value=η₀, exit_x=port1.finish, entry_x=port2.start, odesol=odesol)
                 # return Roots.find_zero(η₀ -> root_start_to_finish(η₀, port1, port2, train, V, port1.mode), (-10.0, -0.00000001), Roots.Brent(), atol=1e-2)
             else
                 error("Not implemented for starting mode: $(port1.mode)")
@@ -723,14 +696,10 @@ function link(port1, port2, train::Train, V; track=false)
                         return NaN
                     end
                 end
-                fn = NLS.NonlinearFunction((η,_) -> root_start_to_speedlimit(η[1], port1, port2, train, V, port1.mode))
-                root_sol = NLS.IntervalNonlinearProblem(fn, [η₀_lower_bound, η₀_upper_bound], [(η₀_lower_bound+η₀_upper_bound)/2], abstol=1e-2) |> NLS.solve
-                if abs(root_sol.resid) > 0.1
-                    # not converged
-                    return NaN
-                else
-                    return root_sol.u
-                end
+                η₀ = solve_bracket(η -> root_start_to_speedlimit(η, port1, port2, train, V, port1.mode), η₀_lower_bound, η₀_upper_bound, atol=1e-8)
+                isnan(η₀) && return NaN
+                odesol, _ = simulate((port1.finish, port2.start), train, [0.0, port1.speed, η₀], port1.mode, V, never_hit())
+                return (value=η₀, exit_x=port1.finish, entry_x=port2.start, odesol=odesol)
                 # return Roots.find_zero(η₀ -> root_start_to_speedlimit(η₀, port1, port2, train, V, port1.mode), 0.1, Roots.Order5(), atol=1e-2)
             elseif port1.mode == Coast
                 η₀_upper_bound = 0.0-eps()
@@ -742,14 +711,10 @@ function link(port1, port2, train::Train, V; track=false)
                         return NaN
                     end
                 end
-                fn = NLS.NonlinearFunction((η,_) -> root_start_to_speedlimit(η[1], port1, port2, train, V, port1.mode))
-                root_sol = NLS.IntervalNonlinearProblem(fn, [η₀_lower_bound, η₀_upper_bound], [(η₀_lower_bound+η₀_upper_bound)/2], abstol=1e-2) |> NLS.solve
-                if abs(root_sol.resid) > 0.1
-                    # not converged
-                    return NaN
-                else
-                    return root_sol.u
-                end
+                η₀ = solve_bracket(η -> root_start_to_speedlimit(η, port1, port2, train, V, port1.mode), η₀_lower_bound, η₀_upper_bound, atol=1e-8)
+                isnan(η₀) && return NaN
+                odesol, _ = simulate((port1.finish, port2.start), train, [0.0, port1.speed, η₀], port1.mode, V, never_hit())
+                return (value=η₀, exit_x=port1.finish, entry_x=port2.start, odesol=odesol)
                 # return Roots.find_zero(η₀ -> root_start_to_speedlimit(η₀, port1, port2, train, V, port1.mode), -0.1, Roots.Order5(), atol=1e-2)
             else
                 error("Not implemented for starting mode: $(port1.mode)")
@@ -805,80 +770,78 @@ v₀ = 1.0
 vf = 1.0
 ports = find_ports_flat(track, train, V, v₀, vf)
 
-# depth-first search to find all sequence of links between start and finish ports (necessarily the optimal trajectory)
-graph = SimpleDiGraph(length(ports))
-link_data = Dict{Tuple{Int64, Int64}, Tuple{Float64, Float64, Float64}}()  # (port1_idx, port2_idx) => (port1 exit position, link value (NaN or η jump), port2 entry position)
-explored_edges = Set{Tuple{Int64, Int64}}()
-explorable_stack = Tuple{Port, Port}[]
+# Pure depth-first search: extend one chain as deep as possible; backtrack only on dead end.
+# Khmelnitsky 2000: at most one link between any two ports, and the unique start→finish
+# chain is the optimal trajectory, so we stop as soon as it is found.
+function build_link_chain(ports, train, V, track; verbose=true)
+    graph = SimpleDiGraph(length(ports))
+    link_data = Dict{Tuple{Int,Int}, NamedTuple}()  # (i,j) => (exit_x, link value, entry_x, odesol)
+    explored_edges = Set{Tuple{Int,Int}}()
 
-current_port_idx = 1
-port_stack = Port[ports[current_port_idx]]
+    stack = [([1], 2)]   # entries: (chain::Vector{Int}, next port index to try from chain[end])
+    chain = Int[]
 
-current_port = pop!(port_stack)
+    while !isempty(stack)
+        chain, next_idx = pop!(stack)
+        last_idx = chain[end]
 
-push!(explorable_stack, [(current_port, P) for P in get_explorable_ports(current_port_idx, ports, explored_edges, graph)]...)
+        if last_idx == lastindex(ports)
+            verbose && println("Optimal port sequence: $chain")
+            return chain, graph, link_data
+        end
 
-# try to link start and finish ports directly
-l = link(current_port, ports[end], train, V)
-if !isnan(l)
-    # check no violations of speed limits along the trajectory
-    odesol = simulate((current_port.finish, ports[end].start), train, [0.0, current_port.speed, l], current_port.mode, V, ContinuousCallback(
-        (states, params, x) -> states[2] + 1e3, # never hit this callback
-        int -> ()
-    ))[1]
-    if fulfills_speedlimit(odesol, track)
-        println("Direct link from start to finish port found with η(0) = $(l).")
-        # Optimal solution found since parallel connections are not optimal.
-        add_edge!(graph, current_port_idx, lastindex(ports))
-        link_data[(current_port_idx, lastindex(ports))] = (current_port.finish, l, ports[end].start)
-        # TODO return
-    else
-        println("Direct link from start to finish port found with η(0) = $(l), but speed limit violations occur along the trajectory.")
+        for j in next_idx:length(ports)
+            (last_idx, j) in explored_edges && continue
+            push!(explored_edges, (last_idx, j))
+
+            l = try
+                link(ports[last_idx], ports[j], train, V)
+            catch
+                NaN   # unimplemented port combination → no link
+            end
+            (l isa Real && isnan(l)) && continue   # NaN => no link
+
+            # link returned the trajectory segment; verify it respects speed limits
+            fulfills_speedlimit(l.odesol, track) || continue
+
+            add_edge!(graph, last_idx, j)
+            link_data[(last_idx, j)] = l
+            verbose && println("Link found: $last_idx -> $j (value = $(l.value), exit_x = $(round(l.exit_x, digits=1)), entry_x = $(round(l.entry_x, digits=1)))")
+
+            push!(stack, (chain, j + 1))        # backtrack state: try j+1 from this chain later
+            push!(stack, ([chain; j], j + 1))   # extended chain on top → explored immediately
+            break                               # one extension per step → pure DFS
+        end
+        # no valid j → dead end → state was popped and not restored → backtrack
     end
+    @warn "No start→finish chain found."
+    return chain, graph, link_data
 end
 
-push!(explored_edges, (current_port_idx, lastindex(ports)))
-pop!(explorable_stack)
-
-# keep exploring from first port
-candidate_edge = popfirst!(explorable_stack)
-candidate_link = link(candidate_edge[1], candidate_edge[2], train, V)
-if !isnan(candidate_link)
-    # check no violations of speed limits along the trajectory
-    odesol = simulate((candidate_edge[1].finish, candidate_edge[2].start), train, [0.0, candidate_edge[1].speed, candidate_link], candidate_edge[1].mode, V, ContinuousCallback(
-        (states, params, x) -> states[2] + 1e3, # never hit this callback
-        int -> ()
-    ))[1]
-    if fulfills_speedlimit(odesol, track)
-        println("Link found from port $(candidate_edge[1]) to port $(candidate_edge[2]) with η(0) = $(candidate_link).")
-        add_edge!(graph, findfirst(po -> isequal(po, candidate_edge[1]), ports), findfirst(po -> isequal(po, candidate_edge[2]), ports))
-        link_data[(findfirst(po -> isequal(po, candidate_edge[1]), ports), findfirst(po -> isequal(po, candidate_edge[2]), ports))] = (candidate_edge[1].finish, candidate_link, candidate_edge[2].start)
-    else
-        println("Link found from port $(candidate_edge[1]) to port $(candidate_edge[2]) with η(0) = $(candidate_link), but speed limit violations occur along the trajectory.")
-    end
-else    # no link found
-    println("No link found from port $(candidate_edge[1]) to port $(candidate_edge[2]).")
-end
-push!(explored_edges, (findfirst(po -> isequal(po, candidate_edge[1]), ports), findfirst(po -> isequal(po, candidate_edge[2]), ports)))
+chain, graph, link_data = build_link_chain(ports, train, V, track)
 
 ##
-# explore also from the other ports
-# while !has_path(graph, firstindex(ports), lastindex(ports))
-    explorable_ports = get_explorable_ports(current_port_idx, ports, explored_edges, graph)
-    push!(explorable_stack, [(current_port, P) for P in explorable_ports]...)
-    p = popfirst!(port_stack)
-    p_index = findfirst(po -> isequal(po, p), ports)
-    if (current_port_idx, p_index) in explored_edges
-    else
-        l = link(current_port, p, train, V)
-        if !isnan(l)
-            println("Link found from port $(current_port_idx) to port $(p_index) with η(0) = $(l).")
-            add_edge!(graph, current_port_idx, p_index)
-            link_data[(current_port_idx, p_index)] = (NaN, l, NaN)
-        else
-            println("No link found from port $(current_port_idx) to port $(p_index).")
-        end
-        push!(explored_edges, (current_port_idx, p_index))
-    end
+# plot the found link trajectories
+# active mode along a trajectory is recovered from the costate η:
+# η > 0 → MaxP, η ≈ 0 → HoldP, ρ-1 < η < 0 → Coast, η ≈ ρ-1 → MaxB
+mode_at(η, ρ) = η > 1e-9 ? MaxP :
+                abs(η) ≤ 1e-9 ? HoldP :
+                η > ρ - 1 + 1e-9 ? Coast : MaxB
 
-# end
+ρ = train.ρ
+interior_ports = filter(pr -> isfinite(pr.start) && isfinite(pr.finish), ports)
+p = plot(interior_ports, lw=2, label="ports", legend=:topleft)
+for (i, j) in sort(collect(keys(link_data)))
+    ld = link_data[(i, j)]
+    xs_l, vs_l = ld.odesol.t, ld.odesol[2, :]
+    length(xs_l) < 2 && continue
+    ηs = ld.odesol[3, :]
+    seg_colors = [mode2color(mode_at(ηs[k], ρ)) for k in 1:length(xs_l)-1]
+    plot!(p, xs_l, vs_l, lw=2, linecolor=seg_colors, label="link $i→$j")
+end
+xs = range(0, track.length; length=500)
+plot!(p, xs, speedlimit.(track, xs), ls=:dash, lc=:black, label="speed limit")
+xlabel!(p, "distance (m)")
+ylabel!(p, "speed (m/s)")
+title!(p, "Optimal port chain: $chain")
+display(p)

@@ -3,6 +3,9 @@ module OptimalTrainControl
 # Type definitions and constructors
 include("types.jl")
 
+# Compute objective value from OTCSolution
+include("objective.jl")
+
 # Track-related functions
 include("track.jl")
 

@@ -462,6 +462,34 @@ function root_HoldP_SL_to_finish_with_jump(η_jump, port1, port2, train::Train, 
     end
 end
 
+function root_holdP_SL_to_lower_SL(x₀, port1, port2, train::Train, V, startmode::Mode)
+    # Coast from x₀ ∈ port1 with η = -eps(); want v = port2.speed at port2.start
+    odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, -eps()], startmode, V, never_hit())
+    if odesol.retcode == ReturnCode.Terminated
+        return odesol.t[end] - port2.start
+    elseif odesol.retcode == ReturnCode.Success
+        return odesol[2,end] - port2.speed
+    else
+        error("root_holdP_SL_to_lower_SL: ODE solver failed with retcode: $(odesol.retcode)")
+    end
+end
+
+function root_holdP_SL_to_higher_SL(η_jump, port1, port2, train::Train, V, startmode::Mode)
+    # MaxP from port1.finish with η jump; want η = 0 exactly where v crosses port2.speed
+    odesol, _ = try
+        simulate((port1.finish, port2.finish), train, [0.0, port1.speed, η_jump], startmode, V, never_hit())
+    catch
+        return NaN
+    end
+    vs = odesol[2, :]
+    idx = findfirst(k -> vs[k] ≥ port2.speed, eachindex(vs))
+    idx === nothing && return odesol[2,end] - port2.speed   # port2.speed never reached
+    idx == 1 && return odesol[3,1]
+    v1, v2 = vs[idx-1], vs[idx]
+    w = (port2.speed - v1) / (v2 - v1)
+    return odesol[3, idx-1] + w * (odesol[3, idx] - odesol[3, idx-1])   # η at the v = port2.speed crossing
+end
+
 # Solve f(x) = 0 on [lo, hi] with Brent's method; requires a sign change.
 # Returns NaN when no bracket is found (treated as "no link").
 function solve_bracket(f, lo, hi; atol=1e-8)
@@ -508,6 +536,36 @@ function link(port1, port2, train::Train, V; track=false)
                 return (value=η_jump, exit_x=port1.finish, entry_x=odesol.t[end], odesol=odesol)
             else
                 error("This should not happen: port1.speed ≥ port2.speed when connecting HoldP_SL to HoldP.")
+            end
+        elseif port2.mode == HoldP_SL && port1.finish ≈ port2.start   # adjacent speedlimit ports
+            if port1.speed > port2.speed
+                # lower upcoming limit: leave port1 at some x₀ ∈ (port1.start, port1.finish)
+                # with η = 0-eps() (Coast), arrive at port2.start with port2.speed
+                x₀ = solve_bracket(x -> root_holdP_SL_to_lower_SL(x, port1, port2, train, V, Coast),
+                                   port1.start + eps(), port1.finish - eps(), atol=1e-4)
+                isnan(x₀) && return NaN
+                odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, -eps()], Coast, V, never_hit())
+                return (value=x₀, exit_x=x₀, entry_x=port2.start, odesol=odesol)
+            elseif port1.speed < port2.speed
+                # higher upcoming limit: leave at port1.finish with MaxP and unknown η ≥ 0
+                # (discontinuity), such that port2.speed is achieved with η = 0
+                η_lo = eps()
+                η_hi = 0.01
+                while !(root_holdP_SL_to_higher_SL(η_hi, port1, port2, train, V, MaxP) > 0.0)
+                    η_hi *= 2.0
+                    η_hi > 1e4 && return NaN   # no sign change found
+                end
+                η_jump = solve_bracket(η -> root_holdP_SL_to_higher_SL(η, port1, port2, train, V, MaxP),
+                                       η_lo, η_hi, atol=1e-10)
+                isnan(η_jump) && return NaN
+                cb = ContinuousCallback(
+                    (s,p,x) -> s[2] - port2.speed,
+                    int -> (port2.start ≤ int.t ≤ port2.finish) && terminate!(int)
+                )
+                odesol, _ = simulate((port1.finish, port2.finish), train, [0.0, port1.speed, η_jump], MaxP, V, cb)
+                return (value=η_jump, exit_x=port1.finish, entry_x=odesol.t[end], odesol=odesol)
+            else
+                return NaN   # equal speeds would have been merged by find_ports_flat
             end
         elseif isinf(port2.finish)  # connecting from HoldP_SL port to finish port
             if port1.speed > port2.speed

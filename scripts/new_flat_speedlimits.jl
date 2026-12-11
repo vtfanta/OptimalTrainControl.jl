@@ -659,7 +659,11 @@ function link(port1, port2, train::Train, V; track=false)
             odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, init_η], startmode, V, never_hit())
             return (value=x₀, exit_x=x₀, entry_x=port2.start, odesol=odesol)
         else
-            error("Not implemented for connecting from HoldP to non-HoldP_SL port.")
+            # HoldP → HoldP (non-adjacent) is impossible on a flat track: in Coast mode η
+            # decreases monotonically (no gravitational term), so after the MaxP→Coast
+            # switch at η = 0 the costate never returns to 0 and the train can never
+            # re-join HoldP. Adjacent same-speed ports are merged by find_ports_flat.
+            return NaN
         end
 
     elseif isinf(port1.start)

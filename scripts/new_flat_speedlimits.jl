@@ -518,7 +518,9 @@ function link(port1, port2, train::Train, V; track=false)
     @assert port1.finish ≤ port2.start "Ports must be ordered: port1.finish ≤ port2.start"
 
     if port1.mode == HoldP_SL
-        if port2.mode == HoldP && port1.finish ≈ port2.start    # connecting subsequent HoldP_SL to HoldP
+        if port2.mode == HoldP  # HoldP_SL to HoldP; works for adjacent ports and across a gap
+                                # (a skipped intermediate port is fine as long as the accelerating
+                                #  trajectory does not violate its speed limit)
             if port1.speed < port2.speed  # speedlimit speed less than cruising speed => need to accelerate to reach cruising speed
                 # the above condition is always true, otherwise there is no need to connect the two ports.
 
@@ -533,6 +535,9 @@ function link(port1, port2, train::Train, V; track=false)
                     int -> (port2.start ≤ int.t ≤ port2.finish) && terminate!(int)
                 )
                 odesol, _ = simulate((port1.finish, port2.finish), train, [0.0, port1.speed, η_jump], MaxP, V, cb)
+                # the link is valid only if the trajectory actually joined port2 (v = port2.speed
+                # with η = 0 inside it); otherwise the join happened in a skipped section
+                (odesol.retcode == ReturnCode.Terminated && port2.start ≤ odesol.t[end] ≤ port2.finish) || return NaN
                 return (value=η_jump, exit_x=port1.finish, entry_x=odesol.t[end], odesol=odesol)
             else
                 error("This should not happen: port1.speed ≥ port2.speed when connecting HoldP_SL to HoldP.")
@@ -563,6 +568,8 @@ function link(port1, port2, train::Train, V; track=false)
                     int -> (port2.start ≤ int.t ≤ port2.finish) && terminate!(int)
                 )
                 odesol, _ = simulate((port1.finish, port2.finish), train, [0.0, port1.speed, η_jump], MaxP, V, cb)
+                # valid only if the trajectory joined port2 (reached port2.speed inside it)
+                (odesol.retcode == ReturnCode.Terminated && port2.start ≤ odesol.t[end] ≤ port2.finish) || return NaN
                 return (value=η_jump, exit_x=port1.finish, entry_x=odesol.t[end], odesol=odesol)
             else
                 return NaN   # equal speeds would have been merged by find_ports_flat
@@ -689,6 +696,8 @@ function link(port1, port2, train::Train, V; track=false)
                     int -> (port2.start ≤ int.t ≤ port2.finish) && terminate!(int)
                 )
                 odesol, _ = simulate((port1.finish, port2.finish), train, [0.0, port1.speed, η₀], port1.mode, V, cb)
+                # valid only if the trajectory joined the hold inside port2
+                (odesol.retcode == ReturnCode.Terminated && port2.start ≤ odesol.t[end] ≤ port2.finish) || return NaN
                 return (value=η₀, exit_x=port1.finish, entry_x=odesol.t[end], odesol=odesol)
                 # return Roots.find_zero(η₀ -> root_start_to_hold(η₀, port1, port2, train, V, port1.mode), 0.1, Order5(), atol=1e-6)
             elseif port1.mode == Coast
@@ -709,6 +718,8 @@ function link(port1, port2, train::Train, V; track=false)
                     int -> (port2.start ≤ int.t ≤ port2.finish) && terminate!(int)
                 )
                 odesol, _ = simulate((port1.finish, port2.finish), train, [0.0, port1.speed, η₀], port1.mode, V, cb)
+                # valid only if the trajectory joined the hold inside port2
+                (odesol.retcode == ReturnCode.Terminated && port2.start ≤ odesol.t[end] ≤ port2.finish) || return NaN
                 return (value=η₀, exit_x=port1.finish, entry_x=odesol.t[end], odesol=odesol)
                 # return Roots.find_zero(η₀ -> root_start_to_hold(η₀, port1, port2, train, V, port1.mode), -0.1, Order5(), atol=1e-6)
             else

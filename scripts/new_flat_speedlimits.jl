@@ -611,7 +611,9 @@ function link(port1, port2, train::Train, V; track=false)
         end
 
     elseif port1.mode == HoldP
-        if port2.mode == HoldP_SL && port1.finish ≈ port2.start  # connecting subsequent HoldP to HoldP_SL
+        if port2.mode == HoldP_SL  # HoldP to HoldP_SL; works for adjacent ports and across a gap
+                                  # (a skipped intermediate port is fine as long as the coasting
+                                  #  trajectory does not violate its speed limit)
             if port1.speed > port2.speed  # cruising speed greater than upcoming speedlimit => need to slow down to reach start of speedlimit
                 # the above condition is always true, otherwise there is no need to connect the two ports.
                 # I can continue HoldP when there is no speedlimit requiring to slow down

@@ -310,7 +310,7 @@ cb = ContinuousCallback(
 #               Found value: η(0) = 0.092005, within 1e-2 of the speed limit speed, DONE
 #  P3 -> P4: HoldP_SL to HoldP with potential initial jump in η to MaxP to reach HoldP with η = 0 with the cruising speed
 #               found: η(3000+) = 0.003082254 to reach V at 3480.273 m, DONE
-#  P4 -> P5: HoldP to finish port, searching for location on P4 where to exit HoldP with η = 0 - eps() to coast and eventually MaxB
+#  P4 -> P5: HoldP to finish port, searching for location on P4 where to exit HoldP with η = 0 - 10eps() to coast and eventually MaxB
 #               to reach end of track with final speed; not possible since transition to Coast at link from P3 does not reach final speed in time, DONE
 #  P3 -> P5: HoldP_SL to finish port, not possible since even from start of P3 with η = 0, the trajectory does not reach final speed in time, DONE
 #  P2 -> P5: HoldP to finish port; not possible since from the previous link from P1 to P2, the trajectory does not reach final speed in time, DONE
@@ -377,9 +377,9 @@ function root_start_to_speedlimit(η₀, port1, port2, train::Train, V, startmod
 end
 
 function root_holdP_to_holdP_SL(x0, port1, port2, train::Train, V, startmode::Mode)
-    # find x0 such that the trajectory reaches the start of speedlimit port at the speed limit speed
+    # find x0 such that the trajectory reaches the start of speedlimit port at the speed limit speed.
     # start with η=0 and coasting at x0
-    odesol, _ = simulate((x0, port2.start), train, [0.0, port1.speed, 0.0-eps()], startmode, V, ContinuousCallback(
+    odesol, _ = simulate((x0, port2.start), train, [0.0, port1.speed, 0.0-10eps()], startmode, V, ContinuousCallback(
         (states, params, x) -> states[2] + 1e3, # never hit this callback
         int -> ()
     ))
@@ -414,9 +414,9 @@ end
 function root_holdP_to_finish(x₀, port1, port2, train::Train, V, startmode::Mode)
     # find position x₀ such that the trajectory reaches the finish port with final speed vf
     if startmode == MaxP
-        η₀ = 0.0+eps()   # start with η=0 and accelerating at x₀
+        η₀ = 0.0+10eps()   # start with η=0 and accelerating at x₀
     elseif startmode == Coast
-        η₀ = 0.0-eps()   # start with η=0 and coasting at x₀
+        η₀ = 0.0-10eps()   # start with η=0 and coasting at x₀
     else
         error("root_holdP_to_finish: Not implemented for startmode: $(startmode)")
     end
@@ -435,7 +435,7 @@ function root_holdP_to_finish(x₀, port1, port2, train::Train, V, startmode::Mo
 end
 
 function root_HoldP_SL_to_finish(x₀, port1, port2, train::Train, V, startmode::Mode)
-    odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, 0.0+eps()], startmode, V, ContinuousCallback(
+    odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, 0.0+10eps()], startmode, V, ContinuousCallback(
         (states, params, x) -> states[2] + 1e3, # never hit this callback
         int -> ()
     ))
@@ -463,8 +463,8 @@ function root_HoldP_SL_to_finish_with_jump(η_jump, port1, port2, train::Train, 
 end
 
 function root_holdP_SL_to_lower_SL(x₀, port1, port2, train::Train, V, startmode::Mode)
-    # Coast from x₀ ∈ port1 with η = -eps(); want v = port2.speed at port2.start
-    odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, -eps()], startmode, V, never_hit())
+    # Coast from x₀ ∈ port1 with η = -10eps(); want v = port2.speed at port2.start
+    odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, -10eps()], startmode, V, never_hit())
     if odesol.retcode == ReturnCode.Terminated
         return odesol.t[end] - port2.start
     elseif odesol.retcode == ReturnCode.Success
@@ -544,7 +544,7 @@ function link(port1, port2, train::Train, V; track=false)
                 # Find the jump (discontinuity) in η at the end of the HoldP_SL port such that
                 # the trajectory reaches the subsequent HoldP port with η = 0 and v = port2.speed.
                 η_jump = solve_bracket(η -> root_holdP_SL_to_subsequent_holdP(η, port1, port2, train, V, MaxP),
-                                       eps(), 0.1, atol=1e-10)
+                                       10eps(), 0.1, atol=1e-10)
                 isnan(η_jump) && return NaN
                 # final trajectory: terminate where v = port2.speed inside port2 (η ≈ 0 there)
                 cb = ContinuousCallback(
@@ -562,16 +562,16 @@ function link(port1, port2, train::Train, V; track=false)
         elseif port2.mode == HoldP_SL && port1.finish ≈ port2.start   # adjacent speedlimit ports
             if port1.speed > port2.speed
                 # lower upcoming limit: leave port1 at some x₀ ∈ (port1.start, port1.finish)
-                # with η = 0-eps() (Coast), arrive at port2.start with port2.speed
+                # with η = 0-10eps() (Coast), arrive at port2.start with port2.speed
                 x₀ = solve_bracket(x -> root_holdP_SL_to_lower_SL(x, port1, port2, train, V, Coast),
-                                   port1.start + eps(), port1.finish - eps(), atol=1e-4)
+                                   port1.start + 10eps(), port1.finish - 10eps(), atol=1e-4)
                 isnan(x₀) && return NaN
-                odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, -eps()], Coast, V, never_hit())
+                odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, -10eps()], Coast, V, never_hit())
                 return (value=x₀, exit_x=x₀, entry_x=port2.start, odesol=odesol)
             elseif port1.speed < port2.speed
                 # higher upcoming limit: leave at port1.finish with MaxP and unknown η ≥ 0
                 # (discontinuity), such that port2.speed is achieved with η = 0
-                η_lo = eps()
+                η_lo = 10eps()
                 η_hi = 0.01
                 while !(root_holdP_SL_to_higher_SL(η_hi, port1, port2, train, V, MaxP) > 0.0)
                     η_hi *= 2.0
@@ -597,13 +597,13 @@ function link(port1, port2, train::Train, V; track=false)
 
                 x₀ = solve_bracket(x -> root_holdP_SL_to_finish(x, port1, port2, train, V, startmode), port1.start, port1.finish, atol=1e-4)
                 isnan(x₀) && return NaN
-                odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, -eps()], startmode, V, never_hit())
+                odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, -10eps()], startmode, V, never_hit())
                 return (value=x₀, exit_x=x₀, entry_x=port2.start, odesol=odesol)
 
             elseif port1.speed < port2.speed
                 startmode = MaxP    # find jump in η at end of HoldP_SL such that trajectory reaches the finish port with final speed vf
 
-                η_jump_lower_bound = 0.0+eps()
+                η_jump_lower_bound = 0.0+10eps()
                 η_jump_upper_bound = 1e3
                 while root_holdP_SL_to_finish_with_jump(η_jump_upper_bound, port1, port2, train, V, startmode) > 0.0
                     η_jump_upper_bound /= 2.0
@@ -630,12 +630,12 @@ function link(port1, port2, train::Train, V; track=false)
                 # I can continue HoldP when there is no speedlimit requiring to slow down
 
                 # need to find position such that speedlimit speed is achieved at the start of speedlimit port
-                x0_lower_bound = port1.start + eps()
-                x0_upper_bound = port1.finish - eps()
+                x0_lower_bound = port1.start + 10eps()
+                x0_upper_bound = port1.finish - 10eps()
 
                 x₀ = solve_bracket(x -> root_holdP_to_holdP_SL(x, port1, port2, train, V, Coast), x0_lower_bound, x0_upper_bound, atol=1e-4)
                 isnan(x₀) && return NaN
-                odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, -eps()], Coast, V, never_hit())
+                odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, -10eps()], Coast, V, never_hit())
                 return (value=x₀, exit_x=x₀, entry_x=port2.start, odesol=odesol)
             else
                 error("This should not happen: port1.speed ≤ port2.speed when connecting HoldP to HoldP_SL.")
@@ -654,7 +654,7 @@ function link(port1, port2, train::Train, V; track=false)
             x0_upper_bound = port1.finish
             x₀ = solve_bracket(x -> root_holdP_to_finish(x, port1, port2, train, V, startmode), x0_lower_bound, x0_upper_bound, atol=1e-4)
             isnan(x₀) && return NaN
-            init_η = startmode == Coast ? -eps() : eps()
+            init_η = startmode == Coast ? -10eps() : 10eps()
             odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, init_η], startmode, V, never_hit())
             return (value=x₀, exit_x=x₀, entry_x=port2.start, odesol=odesol)
         else
@@ -669,7 +669,7 @@ function link(port1, port2, train::Train, V; track=false)
         if port2.mode == HoldP  # connecting from start port to HoldP port
             # find η₀ such that the trajectory reaches the start of HoldP port with η = 0 and speed = V
             if port1.mode == MaxP
-                η₀_lower_bound = 0.0+eps()
+                η₀_lower_bound = 0.0+10eps()
                 η₀_upper_bound = 0.1
                 while root_start_to_hold(η₀_upper_bound, port1, port2, train, V, port1.mode) < 0.0
                     η₀_upper_bound *= 1.5
@@ -691,7 +691,7 @@ function link(port1, port2, train::Train, V; track=false)
                 return (value=η₀, exit_x=port1.finish, entry_x=odesol.t[end], odesol=odesol)
                 # return Roots.find_zero(η₀ -> root_start_to_hold(η₀, port1, port2, train, V, port1.mode), 0.1, Order5(), atol=1e-6)
             elseif port1.mode == Coast
-                η₀_upper_bound = 0.0-eps()
+                η₀_upper_bound = 0.0-10eps()
                 η₀_lower_bound = -0.1
                 while root_start_to_hold(η₀_lower_bound, port1, port2, train, V, port1.mode) > 0.0
                     η₀_lower_bound *= 1.5
@@ -718,7 +718,7 @@ function link(port1, port2, train::Train, V; track=false)
         elseif isinf(port2.finish)  # connecting from start port to finish port
             # find η₀ such that the trajectory reaches the start of finish port with speed = vf
             if port1.mode == MaxP
-                η₀_lower_bound = 0.0+eps()
+                η₀_lower_bound = 0.0+10eps()
                 η₀_upper_bound = 0.1
                 while root_start_to_finish(η₀_upper_bound, port1, port2, train, V, port1.mode) < 0.0
                     η₀_upper_bound *= 1.5
@@ -732,7 +732,7 @@ function link(port1, port2, train::Train, V; track=false)
                 odesol, _ = simulate((port1.finish, port2.start), train, [0.0, port1.speed, η₀], port1.mode, V, never_hit())
                 return (value=η₀, exit_x=port1.finish, entry_x=port2.start, odesol=odesol)
             elseif port1.mode == Coast
-                η₀_upper_bound = 0.0-eps()
+                η₀_upper_bound = 0.0-10eps()
                 η₀_lower_bound = -0.1
                 while root_start_to_finish(η₀_lower_bound, port1, port2, train, V, port1.mode) > 0.0
                     η₀_lower_bound *= 1.5
@@ -752,7 +752,7 @@ function link(port1, port2, train::Train, V; track=false)
         elseif port2.mode == HoldP_SL  # connecting from start port to speedlimit port
             # find η₀ such that the trajectory reaches the start of speedlimit port at the speed limit speed
             if port1.mode == MaxP
-                η₀_lower_bound = 0.0+eps()
+                η₀_lower_bound = 0.0+10eps()
                 η₀_upper_bound = 0.1
                 while root_start_to_speedlimit(η₀_upper_bound, port1, port2, train, V, port1.mode) < 0.0
                     η₀_upper_bound *= 1.5
@@ -767,7 +767,7 @@ function link(port1, port2, train::Train, V; track=false)
                 return (value=η₀, exit_x=port1.finish, entry_x=port2.start, odesol=odesol)
                 # return Roots.find_zero(η₀ -> root_start_to_speedlimit(η₀, port1, port2, train, V, port1.mode), 0.1, Roots.Order5(), atol=1e-2)
             elseif port1.mode == Coast
-                η₀_upper_bound = 0.0-eps()
+                η₀_upper_bound = 0.0-10eps()
                 η₀_lower_bound = -0.1
                 while root_start_to_speedlimit(η₀_lower_bound, port1, port2, train, V, port1.mode) > 0.0
                     η₀_lower_bound *= 1.5

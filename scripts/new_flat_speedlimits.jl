@@ -267,7 +267,7 @@ function simulate(xspan, train, init_states::Vector, start_mode::Mode, V, cb)
         ρ=train.ρ
     )
     cbs = define_callbacks(train.ρ)
-    odeprob = ODEProblem{false}(rhs_flat, init_states, xspan, params)
+    odeprob = ODEProblem{false}(flat_odefun, init_states, xspan, params)   # DAE: η algebraic via mass matrix
 
     # Solve the ODE using a suitable solver
     odesol = OrdinaryDiffEq.solve(odeprob, Rodas5P(); dtmax=10.0, callback=CallbackSet(cbs..., cb))
@@ -493,14 +493,31 @@ end
 # Solve f(x) = 0 on [lo, hi] with Brent's method; requires a sign change.
 # Returns NaN when no bracket is found (treated as "no link").
 function solve_bracket(f, lo, hi; atol=1e-8)
-    flo, fhi = f(lo), f(hi)
-    (isnan(flo) || isnan(fhi)) && return NaN
-    sign(flo) == sign(fhi) && return NaN
-    return try
-        Roots.find_zero(f, (lo, hi), Roots.Brent(), atol=atol, maxevals=200)
+    brent(a, b) = try
+        Roots.find_zero(f, (a, b), Roots.Brent(), atol=atol, maxevals=200)
     catch
         NaN   # discontinuous residual: no reliable root
     end
+    flo, fhi = f(lo), f(hi)
+    if !isnan(flo) && !isnan(fhi) && sign(flo) != sign(fhi)
+        return brent(lo, hi)
+    end
+    # no sign change at the bounds: walk backward from hi with doubling steps and
+    # take the sign change nearest hi (the genuine root; earlier crossings are
+    # typically low-speed-death artifacts)
+    step = (hi - lo) / 16
+    x_prev, f_prev = hi, fhi
+    x = hi - step
+    while x > lo
+        fx = f(x)
+        if !isnan(fx) && !isnan(f_prev) && sign(fx) != sign(f_prev)
+            return brent(min(x, x_prev), max(x, x_prev))
+        end
+        x_prev, f_prev = x, fx
+        step *= 2
+        x = x_prev - step
+    end
+    return NaN
 end
 
 # callback that never triggers
@@ -578,13 +595,6 @@ function link(port1, port2, train::Train, V; track=false)
             if port1.speed > port2.speed
                 startmode = Coast   # find position x₀ such that trajectory reaches the finish port with final speed vf
 
-                sign_root_lower_bound = sign(root_HoldP_SL_to_finish(port1.start, port1, port2, train, V, startmode))
-                sign_root_upper_bound = sign(root_HoldP_SL_to_finish(port1.finish, port1, port2, train, V, startmode))
-                if sign_root_lower_bound == sign_root_upper_bound
-                    println("Rootfinding: Unable to find root for x0 in root_holdP_SL_to_finish.")
-                    return NaN
-                end
-
                 x₀ = solve_bracket(x -> root_holdP_SL_to_finish(x, port1, port2, train, V, startmode), port1.start, port1.finish, atol=1e-4)
                 isnan(x₀) && return NaN
                 odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, -eps()], startmode, V, never_hit())
@@ -595,12 +605,6 @@ function link(port1, port2, train::Train, V; track=false)
 
                 η_jump_lower_bound = 0.0+eps()
                 η_jump_upper_bound = 1e3
-                sign_root_lower_bound = sign(root_holdP_SL_to_finish_with_jump(η_jump_lower_bound, port1, port2, train, V, startmode))
-                sign_root_upper_bound = sign(root_holdP_SL_to_finish_with_jump(η_jump_upper_bound, port1, port2, train, V, startmode))
-                if sign_root_lower_bound == sign_root_upper_bound
-                    println("Rootfinding: Unable to find root for η_jump in root_holdP_SL_to_finish_with_jump.")
-                    return NaN
-                end
                 while root_holdP_SL_to_finish_with_jump(η_jump_upper_bound, port1, port2, train, V, startmode) > 0.0
                     η_jump_upper_bound /= 2.0
                 end
@@ -629,13 +633,6 @@ function link(port1, port2, train::Train, V; track=false)
                 x0_lower_bound = port1.start + eps()
                 x0_upper_bound = port1.finish - eps()
 
-                sign_root_lower_bound = sign(root_holdP_to_holdP_SL(x0_lower_bound, port1, port2, train, V, Coast))
-                sign_root_upper_bound = sign(root_holdP_to_holdP_SL(x0_upper_bound, port1, port2, train, V, Coast))
-                if sign_root_lower_bound == sign_root_upper_bound
-                    println("Rootfinding: Unable to find root for x0 in root_holdP_to_holdP_SL.")
-                    return NaN
-                end
-
                 x₀ = solve_bracket(x -> root_holdP_to_holdP_SL(x, port1, port2, train, V, Coast), x0_lower_bound, x0_upper_bound, atol=1e-4)
                 isnan(x₀) && return NaN
                 odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, -eps()], Coast, V, never_hit())
@@ -655,13 +652,6 @@ function link(port1, port2, train::Train, V; track=false)
             end
             x0_lower_bound = port1.start
             x0_upper_bound = port1.finish
-            sign_root_lower_bound = sign(root_holdP_to_finish(x0_lower_bound, port1, port2, train, V, startmode))
-            sign_root_upper_bound = sign(root_holdP_to_finish(x0_upper_bound, port1, port2, train, V, startmode))
-            if sign_root_lower_bound == sign_root_upper_bound
-                println("Rootfinding: Unable to find root for x0 in root_holdP_to_finish.")
-                return NaN
-            end
-
             x₀ = solve_bracket(x -> root_holdP_to_finish(x, port1, port2, train, V, startmode), x0_lower_bound, x0_upper_bound, atol=1e-4)
             isnan(x₀) && return NaN
             init_η = startmode == Coast ? -eps() : eps()

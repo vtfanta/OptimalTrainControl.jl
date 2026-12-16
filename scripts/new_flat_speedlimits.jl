@@ -531,7 +531,10 @@ never_hit() = ContinuousCallback((s,p,x)->s[2]+1e3, int->())
 # NaN means no link exists.
 
 #
-function link(port1, port2, train::Train, V; track=false)
+function link(port1, port2, train::Train, V; ports=Port[], k=0)
+    # speed of the port adjacent after port1 (decides which exit cases are possible);
+    # falls back to port2 when port1 is the last port
+    adj_speed = (0 < k < length(ports)) ? ports[k+1].speed : port2.speed
     @assert port1.finish ≤ port2.start "Ports must be ordered: port1.finish ≤ port2.start"
 
     if port1.mode == HoldP_SL
@@ -559,18 +562,24 @@ function link(port1, port2, train::Train, V; track=false)
             else
                 error("This should not happen: port1.speed ≥ port2.speed when connecting HoldP_SL to HoldP.")
             end
-        elseif port2.mode == HoldP_SL && port1.finish ≈ port2.start   # adjacent speedlimit ports
-            if port1.speed > port2.speed
-                # lower upcoming limit: leave port1 at some x₀ ∈ (port1.start, port1.finish)
-                # with η = 0-10eps() (Coast), arrive at port2.start with port2.speed
-                x₀ = solve_bracket(x -> root_holdP_SL_to_lower_SL(x, port1, port2, train, V, Coast),
-                                   port1.start + 10eps(), port1.finish - 10eps(), atol=1e-4)
-                isnan(x₀) && return NaN
+        elseif port2.mode == HoldP_SL   # HoldP_SL to HoldP_SL; works for adjacent ports and across a gap
+                                       # (a skipped intermediate port is fine as long as the trajectory
+                                       #  does not violate its speed limit)
+            # Case A: leave inside port1 at some x₀ with Coast, η = -10eps(); arrive at port2.start
+            # with port2.speed and η ≤ 0 (so a positive jump to η = 0 is possible).
+            # MaxP is not an option here: it would break the speed limit of the adjacent section.
+            x₀ = solve_bracket(x -> root_holdP_SL_to_lower_SL(x, port1, port2, train, V, Coast),
+                               port1.start + 10eps(), port1.finish - 10eps(), atol=1e-4)
+            if !isnan(x₀)
                 odesol, _ = simulate((x₀, port2.start), train, [0.0, port1.speed, -10eps()], Coast, V, never_hit())
-                return (value=x₀, exit_x=x₀, entry_x=port2.start, odesol=odesol)
-            elseif port1.speed < port2.speed
-                # higher upcoming limit: leave at port1.finish with MaxP and unknown η ≥ 0
-                # (discontinuity), such that port2.speed is achieved with η = 0
+                if odesol.retcode == ReturnCode.Success &&
+                   abs(odesol[2,end] - port2.speed) < 0.1 && odesol[3,end] ≤ 1e-9
+                    return (value=x₀, exit_x=x₀, entry_x=port2.start, odesol=odesol)
+                end
+            end
+            # Case B: only if the port adjacent after port1 is faster than port1 — leave at
+            # port1.finish with MaxP and a positive jump η ≥ 0, reaching port2.speed with η = 0.
+            if adj_speed > port1.speed
                 η_lo = 10eps()
                 η_hi = 0.01
                 while !(root_holdP_SL_to_higher_SL(η_hi, port1, port2, train, V, MaxP) > 0.0)
@@ -585,12 +594,12 @@ function link(port1, port2, train::Train, V; track=false)
                     int -> (port2.start ≤ int.t ≤ port2.finish) && terminate!(int)
                 )
                 odesol, _ = simulate((port1.finish, port2.finish), train, [0.0, port1.speed, η_jump], MaxP, V, cb)
-                # valid only if the trajectory joined port2 (reached port2.speed inside it)
-                (odesol.retcode == ReturnCode.Terminated && port2.start ≤ odesol.t[end] ≤ port2.finish) || return NaN
+                # valid only if the trajectory joined port2 (reached port2.speed inside it, η ≤ 0)
+                (odesol.retcode == ReturnCode.Terminated && port2.start ≤ odesol.t[end] ≤ port2.finish &&
+                 odesol[3,end] ≤ 1e-9) || return NaN
                 return (value=η_jump, exit_x=port1.finish, entry_x=odesol.t[end], odesol=odesol)
-            else
-                return NaN   # equal speeds would have been merged by find_ports_flat
             end
+            return NaN
         elseif isinf(port2.finish)  # connecting from HoldP_SL port to finish port
             if port1.speed > port2.speed
                 startmode = Coast   # find position x₀ such that trajectory reaches the finish port with final speed vf
@@ -860,7 +869,7 @@ function build_link_chain(ports, train, V, track; verbose=true)
             push!(explored_edges, (last_idx, j))
 
             l = try
-                link(ports[last_idx], ports[j], train, V)
+                link(ports[last_idx], ports[j], train, V; ports=ports, k=last_idx)
             catch
                 NaN   # unimplemented port combination → no link
             end

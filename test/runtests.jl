@@ -271,3 +271,66 @@ end
     
 
 end
+@testset "Flat track with speed limits: port linking (scripts/new_flat_speedlimits.jl)" begin
+    include(joinpath(@__DIR__, "..", "scripts", "new_flat_speedlimits.jl"))
+
+    train_l = Train(v -> 1/v, v -> -1/v, (1e-2, 0., 1.5e-5), 0.3)
+    V, v₀, vf = 15.0, 1.0, 1.0
+
+    # full 50 km instance
+    track_l = Track(50e3; speedlimit=[40, 30, 13, 30., 40], x_speedlimit=[0, 10e3, 20e3, 30e3, 40e3])
+    ports = find_ports_flat(track_l, train_l, V, v₀, vf)
+    @test length(ports) == 5
+    chain, graph, link_data = build_link_chain(ports, train_l, V, track_l; verbose=false)
+    @test chain == [1, 2, 3, 4, 5]
+
+    # individual links of the chain: shooting values and terminal conditions
+    l12 = link_data[(1, 2)]   # start -> HoldP (MaxP, η₀)
+    @test l12.value ≈ 0.092062 atol=1e-3
+    @test l12.entry_x ≈ 1307.7 atol=1.0
+    @test l12.odesol[2, end] ≈ 15.0 atol=0.05
+
+    l23 = link_data[(2, 3)]   # HoldP -> HoldP_SL (coast exit x₀)
+    @test l23.value ≈ 17837.9 atol=1.0
+    @test l23.entry_x ≈ 20000.0 atol=1.0
+    @test l23.odesol[2, end] ≈ 13.0 atol=0.05
+
+    l34 = link_data[(3, 4)]   # HoldP_SL -> HoldP (MaxP with η jump)
+    @test l34.value ≈ 0.0030823 atol=1e-5
+    @test l34.odesol[2, end] ≈ 15.0 atol=0.05
+    @test abs(l34.odesol[3, end]) < 1e-6
+
+    l45 = link_data[(4, 5)]   # HoldP -> finish (coast exit x₀)
+    @test l45.value ≈ 41974.2 atol=1.0
+    @test l45.odesol[2, end] ≈ 1.0 atol=0.05
+
+    for (e, ld) in link_data
+        @test fulfills_speedlimit(ld.odesol, track_l)
+    end
+
+    # 5 km instance: direct start -> finish link
+    track_s = Track(5e3; speedlimit=[40, 30, 13, 30., 40], x_speedlimit=[0, 1e3, 2e3, 3e3, 4e3])
+    ports_s = find_ports_flat(track_s, train_l, V, v₀, vf)
+    chain_s, _, ld_s = build_link_chain(ports_s, train_l, V, track_s; verbose=false)
+    @test chain_s == [1, 5]
+    @test ld_s[(1, 5)].value ≈ 0.091373 atol=1e-3
+    @test ld_s[(1, 5)].odesol[2, end] ≈ 1.0 atol=0.05
+    @test fulfills_speedlimit(ld_s[(1, 5)].odesol, track_s)
+
+    # HoldP_SL -> HoldP_SL, increasing limits (MaxP with η jump at port1.finish)
+    t_inc = Track(5e3; speedlimit=[40., 10, 12, 30, 40], x_speedlimit=[0, 1e3, 2e3, 3e3, 4e3])
+    ps_inc = find_ports_flat(t_inc, train_l, V, v₀, vf)
+    l_inc = link(ps_inc[3], ps_inc[4], train_l, V; ports=ps_inc, k=3)
+    @test l_inc.value ≈ 0.01161 atol=1e-3
+    @test l_inc.odesol[2, end] ≈ 12.0 atol=0.05
+    @test fulfills_speedlimit(l_inc.odesol, t_inc)
+
+    # HoldP_SL -> HoldP_SL, decreasing limits (coast exit inside port1, η ≤ 0 at arrival)
+    t_dec = Track(5e3; speedlimit=[40., 14, 12, 30, 40], x_speedlimit=[0, 500.0, 3500, 4000, 4500])
+    ps_dec = find_ports_flat(t_dec, train_l, V, v₀, vf)
+    l_dec = link(ps_dec[3], ps_dec[4], train_l, V; ports=ps_dec, k=3)
+    @test l_dec.value ≈ 1427.6 atol=1.0
+    @test l_dec.odesol[2, end] ≈ 12.0 atol=0.05
+    @test l_dec.odesol[3, end] ≤ 1e-9
+    @test fulfills_speedlimit(l_dec.odesol, t_dec)
+end

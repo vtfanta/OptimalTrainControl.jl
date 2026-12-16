@@ -1,9 +1,6 @@
 using LinearAlgebra
-import NonlinearSolve as NLS
-import SimpleNonlinearSolve as SNLS
 using OptimalTrainControl
 using OrdinaryDiffEq
-using Plots
 using Roots
 
 # How to solve EETC problem on a flat track with piecewise constant speedlimits?
@@ -833,7 +830,7 @@ function fulfills_speedlimit(odesol, track)
 end
 
 ##
-# problem instance
+# problem instance (demo track used by the runnable example below)
 track = Track(
     50e3;
     speedlimit=[40, 30, 13, 30., 40],
@@ -892,6 +889,10 @@ function build_link_chain(ports, train, V, track; verbose=true)
     return chain, graph, link_data
 end
 
+# Demo run and plotting: only when this script is run directly, not when included from tests
+if abspath(PROGRAM_FILE) == @__FILE__
+using Plots
+
 chain, graph, link_data = build_link_chain(ports, train, V, track)
 
 ##
@@ -919,3 +920,4 @@ xlabel!(p, "distance (m)")
 ylabel!(p, "speed (m/s)")
 title!(p, "Optimal port chain: $chain")
 display(p)
+end
